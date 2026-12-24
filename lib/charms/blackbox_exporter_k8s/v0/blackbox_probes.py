@@ -234,7 +234,7 @@ LIBAPI = 0
 
 # Increment this PATCH version before using `charmcraft publish-lib` or reset
 # to 0 if you are raising the major API version
-LIBPATCH = 3
+LIBPATCH = 4
 
 PYDEPS = ["pydantic"]
 
@@ -655,7 +655,7 @@ class BlackboxProbesRequirer(Object):
         if self._stored.errors:
             error_messages = "; ".join(self._stored.errors)
             return BlockedStatus(f"Errors occurred in probe configuration: {error_messages}")
-        if self._stored.needs_update:
+        if self._stored.probes_need_update or self._stored.modules_need_update:
             return WaitingStatus("Probes are being updated, please wait.")
         return ActiveStatus()
 
@@ -731,7 +731,9 @@ class BlackboxProbesRequirer(Object):
                 if not relation.data[relation.app]:
                     continue
                 databag = ApplicationDataModel.load(relation.data[relation.app])
-                blackbox_scrape_modules = databag.dict(exclude_unset=True)["scrape_modules"]
+                blackbox_scrape_modules.update(
+                    databag.dict(exclude_unset=True)["scrape_modules"] or {}
+                )
             except (json.JSONDecodeError, pydantic.ValidationError, DataValidationError) as e:
                 error_message = f"Invalid blackbox module provided in relation {relation.id}: {e}"
                 errors.append(error_message)

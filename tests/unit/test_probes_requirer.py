@@ -8,6 +8,7 @@ from typing import List
 from charms.blackbox_exporter_k8s.v0.blackbox_probes import BlackboxProbesRequirer
 from ops.charm import CharmBase
 from ops.framework import StoredState
+from ops.model import ActiveStatus, WaitingStatus
 from ops.testing import Harness
 
 RELATION_NAME = "probes"
@@ -295,3 +296,68 @@ class BlackboxProbesRequirerTest(unittest.TestCase):
         # THEN all the probes in all the relations are returned in a list
         self.assertEqual(len(probes), 4)
         self.assertEqual(type(probes), list)
+
+    def _relate_provider(self, app: str, modules: dict) -> int:
+        """Relate a probes provider app which defines the given modules."""
+        rel_id = self.harness.add_relation(RELATION_NAME, app)
+        self.harness.update_relation_data(
+            rel_id,
+            app,
+            {
+                "scrape_metadata": json.dumps({**SCRAPE_METADATA, "application": app}),
+                "scrape_probes": json.dumps(PROBES),
+                "scrape_modules": json.dumps(modules),
+            },
+        )
+        return rel_id
+
+    def test_requirer_merges_modules_from_multiple_relations(self):
+        # GIVEN two related providers, each defining its own custom module
+        self._relate_provider("provider-a", {"module_a": {"prober": "http"}})
+        self._relate_provider("provider-b", {"module_b": {"prober": "tcp"}})
+
+        # WHEN the modules are retrieved from the requirer
+        modules = self.harness.charm.probes_requirer.modules()
+
+        # THEN the modules from both providers are returned
+        self.assertEqual(modules, {"module_a": {"prober": "http"}, "module_b": {"prober": "tcp"}})
+
+    def test_provider_without_modules_does_not_discard_modules_of_others(self):
+        # GIVEN a provider with a custom module, and another one without any
+        self._relate_provider("provider-a", MODULES)
+        self._relate_provider("provider-b", {})
+
+        # WHEN the modules are retrieved from the requirer
+        modules = self.harness.charm.probes_requirer.modules()
+
+        # THEN the custom module is still returned
+        self.assertEqual(modules, MODULES)
+
+    def test_modules_of_removed_relation_are_dropped(self):
+        # GIVEN two related providers, each defining its own custom module
+        self._relate_provider("provider-a", {"module_a": {"prober": "http"}})
+        rel_id = self._relate_provider("provider-b", {"module_b": {"prober": "tcp"}})
+        self.harness.add_relation_unit(rel_id, "provider-b/0")
+
+        # WHEN one of the relations is removed
+        self.harness.remove_relation(rel_id)
+
+        # THEN only the modules of the remaining provider are returned
+        self.assertEqual(
+            self.harness.charm.probes_requirer.modules(), {"module_a": {"prober": "http"}}
+        )
+
+    def test_get_status(self):
+        # GIVEN a related provider whose data has not been processed yet
+        self._relate_provider("provider-a", MODULES)
+        requirer = self.harness.charm.probes_requirer
+
+        # THEN the status is Waiting
+        self.assertIsInstance(requirer.get_status(), WaitingStatus)
+
+        # AND WHEN both the probes and the modules are processed
+        requirer.probes()
+        requirer.modules()
+
+        # THEN the status is Active
+        self.assertEqual(requirer.get_status(), ActiveStatus())
